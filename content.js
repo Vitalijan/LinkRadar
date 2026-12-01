@@ -1,4 +1,4 @@
-// content.js - LinkRadar beta 0.3.1
+// content.js - LinkRadar 0.4.1
 // Работает только по клику на иконку.
 // Без innerHTML, UI в Shadow DOM (closed), блокировка на внутренних доменах.
 // Все ответы на onMessage — синхронные (return false).
@@ -43,6 +43,9 @@
 // NEW: клик по JS-карте подсвечивает контейнер ymaps, а не водяной знак «Создать свою карту».
 // NEW: убраны кнопки «Копировать» в карточках вкладок Адрес и График.
 // NEW: для Дзена и Рутуба копируется полный URL (а не только путь).
+// NEW: Добавлена поддержка Google карт
+// NEW: Добавлены тумблеры настроек 
+// FIX: Дедубликация выдачи яндекс карт
 
 (function () {
   'use strict';
@@ -112,6 +115,25 @@
   ];
 
   const SERVICE_DOMAINS = new Set(['knd.gov.ru', 'gosuslugi.ru', 'roscomnadzor.gov.ru', 'rkn.gov.ru']);
+  const JUNK_SITE_DOMAINS = [
+    // CPA / реклама / сокращатели ссылок
+    'click.ru',
+    'goo.gl', 'bit.ly', 'tinyurl.com', 'clck.ru', 'is.gd', 'cutt.ly',
+    'shorturl.at', 't.co', 'ow.ly', 'rebrand.ly',
+    // трекеры / аналитика
+    'doubleclick.net', 'googletagmanager.com', 'google-analytics.com',
+    'mc.yandex.ru', 'an.yandex.ru'
+  ];
+
+  function isJunkSiteDomain(domain) {
+    if (!domain) return false;
+    const d = String(domain).replace(/^www\./, '').toLowerCase();
+    for (let i = 0; i < JUNK_SITE_DOMAINS.length; i++) {
+      const junk = JUNK_SITE_DOMAINS[i];
+      if (d === junk || d.endsWith('.' + junk)) return true;
+    }
+    return false;
+  }
   const REDIRECT_HOST_PATTERN = /(^|\.)(vk\.com|vk\.ru|ok\.ru|odnoklassniki\.ru|mail\.ru)$/i;
   const SITE_LABEL_REGEX = /^\s*(сайт|website|site)\s*:\s*/i;
 
@@ -461,6 +483,42 @@
 
   const FEEDBACK_EMAIL = 'v.cherednichenko@barnaul.2gis.ru';
   const FEEDBACK_SUBJECT = 'LinkRadar: обратная связь';
+  const DEFAULT_SETTINGS = {
+    phone: true, email: true,
+    org: true, inn: true, ogrn: true,
+    address: true, yandexmap: true,
+    social: true, website: true, booking: true,
+    schedule: true
+  };
+
+  const CATEGORY_BY_NETWORK = {
+    phone: 'phone', email: 'email', org: 'org', inn: 'inn',
+    ogrn: 'ogrn', ogrnip: 'ogrn',
+    address: 'address', yandexmap: 'yandexmap', schedule: 'schedule',
+    website: 'website',
+    vk: 'social', ok: 'social', instagram: 'social', telegram: 'social',
+    youtube: 'social', rutube: 'social', max: 'social', tiktok: 'social',
+    twitter: 'social', facebook: 'social', whatsapp: 'social',
+    pinterest: 'social', linkedin: 'social', viber: 'social',
+    skype: 'social', dzen: 'social',
+    dikidi: 'booking', yclients: 'booking', mst: 'booking'
+  };
+
+  const SETTINGS_STORAGE_KEY = 'linkradarSettings';
+
+  const SETTINGS_LABELS = [
+    { id: 'phone',     icon: '📞', label: 'Телефоны',       desc: 'Мобильные и городские' },
+    { id: 'email',     icon: '✉️', label: 'Email',           desc: 'Почтовые адреса' },
+    { id: 'org',       icon: '🏢', label: 'Организации',     desc: 'ООО, ИП, МБУ и т.п.' },
+    { id: 'inn',       icon: '🆔', label: 'ИНН',             desc: 'Идентификационный номер' },
+    { id: 'ogrn',      icon: '📋', label: 'ОГРН / ОГРНИП',   desc: 'Регистрационный номер' },
+    { id: 'address',   icon: '📍', label: 'Адреса',          desc: 'Юридические и фактические' },
+    { id: 'yandexmap', icon: '🗺️', label: 'Яндекс.Карты',   desc: 'Виджеты и iframe' },
+    { id: 'social',    icon: '🌐', label: 'Соцсети',         desc: 'VK, Telegram, YouTube и др.' },
+    { id: 'website',   icon: '🔗', label: 'Сайты',           desc: 'Внешние ссылки' },
+    { id: 'booking',   icon: '🗓️', label: 'Онлайн-запись',   desc: 'DIKIDI, YCLIENTS, MST' },
+    { id: 'schedule',  icon: '🕒', label: 'График работы',   desc: 'Часы, дни, круглосуточно' }
+  ];
 
   const INTERNAL_DOMAIN_PATTERNS = [
     /(^|\.)2gis\./i, /\.local$/i, /\.corp$/i, /\.intranet$/i,
@@ -484,6 +542,9 @@
   let linksContainerEl = null;
   let panelTitleEl = null;
   let feedbackLinkEl = null;
+  let settingsViewEl = null;
+  let gearBtnEl = null;
+  let isSettingsView = false;
 
   let isPanelOpen = false;
   let observer = null;
@@ -501,11 +562,13 @@
   let cancelRender = false;
   let renderToken = 0;
   let isFeedbackClicking = false;
+  let settings = { ...DEFAULT_SETTINGS };
+  let settingsLoaded = false;
 
   function getTabForItem(item) {
     const n = item.network;
     if (n === 'org' || n === 'inn' || n === 'ogrn' || n === 'ogrnip') return 'org';
-    if (n === 'address' || n === 'yandexmap') return 'address';
+        if (n === 'address' || n === 'yandexmap' || n === 'googlemap') return 'address';
     if (n === 'schedule') return 'schedule';
     return 'contacts';
   }
@@ -654,7 +717,7 @@
     return false;
   }
 
-  function normalizeEmail(email, isMailto) {
+     function normalizeEmail(email, isMailto, element) {
     if (!email) return null;
     let trimmed = String(email).trim().toLowerCase();
     let emailRegex = /^[\p{L}0-9._%+\-]+@[\p{L}\p{N}.\-]+\.[\p{L}]{2,}$/u;
@@ -662,15 +725,37 @@
     if (isMailto) return trimmed;
 
     let parts = trimmed.split('@');
-    if (parts.length === 2) {
-      let domain = parts[1];
-      if (ALLOWED_EMAIL_DOMAINS.has(domain)) return trimmed;
-      if (isOwnSiteEmailDomain(domain)) return trimmed;
-    }
+    if (parts.length !== 2) return null;
+    let domain = parts[1];
+    if (ALLOWED_EMAIL_DOMAINS.has(domain)) return trimmed;
+    if (isOwnSiteEmailDomain(domain)) return trimmed;
+    // NEW: явная метка «e-mail:», «почта:» рядом с email — доверяем домену
+       if (element && hasEmailLabelContext(element)) return trimmed;
     return null;
   }
 
-  function looksLikePlaceholderEmail(email, element) {
+  const EMAIL_LABEL_RE =
+    /(?:^|[^\p{L}])(?:e[\-\s]?mail|email|мейл|почта|эл\.?\s*почта)(?:[^\p{L}]|$)/iu;
+
+  function hasEmailLabelContext(element) {
+    if (!element) return false;
+    let node = element;
+    let depth = 0;
+    while (node && depth < 5) {
+      try {
+        const t = node.textContent || '';
+        if (t.length > 0 && t.length < 800) {
+          if (EMAIL_LABEL_RE.test(t)) return true;
+        }
+      } catch { /* ignore */ }
+      if (node.tagName === 'FORM' || node.tagName === 'BODY') break;
+      node = node.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
+    function looksLikePlaceholderEmail(email, element) {
     if (!email) return false;
     const atIdx = email.indexOf('@');
     if (atIdx <= 0) return false;
@@ -1310,10 +1395,10 @@
             }
           }
 
-          if (!inProcessed.mailto && text.indexOf('@') !== -1) {
+            if (!inProcessed.mailto && text.indexOf('@') !== -1) {
             const matches = text.match(EMAIL_REGEX);
             if (matches) for (const m of matches) {
-              const normalized = normalizeEmail(m, false);
+              const normalized = normalizeEmail(m, false, parent);
               if (normalized) addEmail(normalized, parent, m.trim(), false, false, m.trim());
             }
           }
@@ -1593,10 +1678,16 @@
     } catch { return false; }
   }
 
-  function isJunkYandexMap(url) {
+   function isJunkYandexMap(url) {
     try {
       const u = new URL(url);
       const path = u.pathname.replace(/\/+$/, '');
+
+      // NEW: отсекаем страницы отзывов и кнопки «написать отзыв»
+      if (/\/reviews(?:\/|$)/i.test(u.pathname)) return true;
+      if (u.searchParams.has('add-review') || u.searchParams.has('add_review')) return true;
+      if (u.searchParams.has('reviews[publicId]')) return true;
+
       const isRoot = /^\/(?:maps|map-widget)(?:\/v\d+)?$/.test(path) || path === '';
       if (isRoot) {
         const meaningful = ['um', 'oid', 'll', 'pt', 'text', 'what'];
@@ -1684,11 +1775,130 @@
     }
     return null;
   }
+    function isGoogleMapUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    try {
+      const u = new URL(url, window.location.href);
+      const host = u.hostname.replace(/^www\./, '').toLowerCase();
+      if (host === 'maps.googleapis.com') return false;
+      if (host === 'developers.google.com' || host === 'tech.google.com') return false;
+      if (host === 'google.com' && /^\/(?:maps\/api|maps\/documentation|maps\/url)/i.test(u.pathname)) return false;
+      if (/^maps\.google\.[a-z.]+$/i.test(host)) return true;
+      if (/^google\.[a-z.]+$/i.test(host) && /^\/maps(?:\/|$)/i.test(u.pathname)) return true;
+      return false;
+    } catch { return false; }
+  }
 
-  function collectYandexMaps() {
+  function isJunkGoogleMap(url) {
+    try {
+      const u = new URL(url);
+      const path = u.pathname.replace(/\/+$/, '');
+      if (/^\/(?:maps\/api|maps\/documentation|maps\/url)(?:\/|$)/i.test(u.pathname)) return true;
+      if (/^\/maps\/embed\/v1(?:\/|$)/i.test(u.pathname)) return true;
+      const hasQ = u.searchParams.has('q') || u.searchParams.has('daddr');
+      const hasPlace = /^\/maps\/place\/[^/]+/i.test(u.pathname);
+      const hasEmbed = /^\/maps\/embed/i.test(u.pathname) || u.searchParams.get('output') === 'embed';
+      if (/^\/maps(?:\/)?$/i.test(path) && !hasQ) return true;
+      if (!hasQ && !hasPlace && !hasEmbed) return true;
+      return false;
+    } catch { return true; }
+  }
+
+  function extractGoogleMapAddress(url, el) {
+    try {
+      const u = new URL(url);
+      const q = u.searchParams.get('q') || u.searchParams.get('daddr');
+      if (q && q.length > 2 && q.length <= 300) {
+        return decodeURIComponent(q.replace(/\+/g, ' ')).trim();
+      }
+      const placeMatch = u.pathname.match(/^\/maps\/place\/([^/@]+)/i);
+      if (placeMatch && placeMatch[1]) {
+        return decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+      }
+    } catch { /* ignore */ }
+
+    if (!el) return null;
+    try {
+      const title = (el.getAttribute('title') || '').trim();
+      if (title.length > 3 && title.length <= 300) return title;
+      const ariaLabel = (el.getAttribute('aria-label') || '').trim();
+      if (ariaLabel.length > 3 && ariaLabel.length <= 300) return ariaLabel;
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  function findGoogleMapElement(originalUrl) {
+    if (!originalUrl) return null;
+    let target = null;
+    try { target = new URL(originalUrl, window.location.href); } catch { return null; }
+    let candidates;
+    try { candidates = document.querySelectorAll('iframe[src], embed[src], object[data]'); }
+    catch { return null; }
+    for (const el of candidates) {
+      const src = toUrlString(el.getAttribute('src')) ||
+                  toUrlString(el.getAttribute('data')) ||
+                  toUrlString(el.src) ||
+                  toUrlString(el.data);
+      if (!src) continue;
+      try {
+        const u = new URL(src, window.location.href);
+        if (u.href === target.href) return el;
+        if (u.searchParams.get('q') && u.searchParams.get('q') === target.searchParams.get('q')) return el;
+      } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  function resolveGoogleMapTarget(item) {
+    if (!item) return null;
+    if (item.element && item.element.isConnected && isElementVisible(item.element)) return item.element;
+    const found = findGoogleMapElement(item.url);
+    if (found && isElementVisible(found)) return found;
+    if (item.element && item.element.isConnected) {
+      let node = item.element.parentElement;
+      while (node && node !== document.body) {
+        if (isElementVisible(node)) return node;
+        node = node.parentElement;
+      }
+    }
+    return null;
+  }
+
+   function collectYandexMaps() {
     const results = [];
     const seen = new Set();
     const seenEls = new Set();
+    const seenContainers = new Set();
+    const seenAddresses = new Set();
+
+    function normalizeAddr(s) {
+      return String(s || '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function isInsideSeenContainer(el) {
+      if (!el) return false;
+      let node = el;
+      let depth = 0;
+      while (node && depth < 6) {
+        if (seenContainers.has(node)) return true;
+        node = node.parentElement;
+        depth++;
+      }
+      return false;
+    }
+
+    function rememberContainer(el) {
+      if (!el) return;
+      let node = el;
+      for (let i = 0; i < 2 && node; i++) node = node.parentElement;
+      if (node && node !== document.body && node !== document.documentElement) {
+        seenContainers.add(node);
+      }
+    }
 
     function tryAdd(rawUrl, sourceEl, forcedAddress) {
       if (!rawUrl || typeof rawUrl !== 'string') return;
@@ -1697,6 +1907,7 @@
         if (!isYandexMapUrl(absolute)) return;
         if (isJunkYandexMap(absolute)) return;
         if (sourceEl && !isElementVisible(sourceEl)) return;
+        if (sourceEl && isInsideSeenContainer(sourceEl)) return;
 
         let targetEl = sourceEl;
         if (sourceEl) {
@@ -1711,11 +1922,22 @@
         if (targetEl && seenEls.has(targetEl)) return;
         const normalized = normalizeUrl(absolute);
         if (seen.has(normalized)) return;
-        seen.add(normalized);
-        if (targetEl) seenEls.add(targetEl);
+
         const mapAddress = forcedAddress !== undefined
           ? forcedAddress
           : extractYandexMapAddress(absolute, targetEl);
+
+        let na = '';
+        if (mapAddress) {
+          na = normalizeAddr(mapAddress);
+          if (na.length >= 10 && seenAddresses.has(na)) return;
+        }
+
+        seen.add(normalized);
+        if (targetEl) seenEls.add(targetEl);
+        if (na.length >= 10) seenAddresses.add(na);
+        if (sourceEl) rememberContainer(sourceEl);
+
         results.push({ url: absolute, element: targetEl, mapAddress });
       } catch { /* ignore */ }
     }
@@ -1750,6 +1972,7 @@
         if (!/"type"\s*:\s*"yandex"/i.test(params)) return;
         if (!isElementVisible(el)) return;
         if (seenEls.has(el)) return;
+        if (isInsideSeenContainer(el)) return;
 
         let data = null;
         try { data = JSON.parse(params); } catch { return; }
@@ -1773,10 +1996,182 @@
           mapAddress = points[0].desc || points[0].name || null;
         }
 
+        let na = '';
+        if (mapAddress) {
+          na = normalizeAddr(mapAddress);
+          if (na.length >= 10 && seenAddresses.has(na)) return;
+        }
         if (seen.has(url)) return;
+
         seen.add(url);
         seenEls.add(el);
+        if (na.length >= 10) seenAddresses.add(na);
+        rememberContainer(el);
         results.push({ url, element: el, mapAddress });
+      });
+    } catch { /* ignore */ }
+	    // NEW: JS-API карты Яндекса (<ymaps> без iframe и без data-init-params)
+    try {
+      document.querySelectorAll('ymaps').forEach(yel => {
+        const cls = String(yel.className || '');
+        if (!/(?:^|\s)ymaps-[\d\-]+-map(?:\s|$)/.test(cls)) return;
+
+        // Отсекаем вложенные — берём только внешний ymaps-*-map
+        let p = yel.parentElement;
+        let nested = false;
+        while (p && p !== document.body && p !== document.documentElement) {
+          if (p.tagName === 'YMAPS') {
+            const pc = String(p.className || '');
+            if (/(?:^|\s)ymaps-[\d\-]+-map(?:\s|$)/.test(pc)) { nested = true; break; }
+          }
+          p = p.parentElement;
+        }
+        if (nested) return;
+
+        // Контейнер: ближайший родитель с id (напр. #map), иначе сам ymaps
+        let container = yel;
+        if (yel.parentElement && yel.parentElement.id) container = yel.parentElement;
+
+        if (seenEls.has(container)) return;
+        if (seenContainers.has(container)) return;
+        if (!isElementVisible(container)) return;
+
+        // Пытаемся вытащить адрес из текста рядом с картой
+        let mapAddress = null;
+        try {
+          let sib = container.previousElementSibling;
+          let tries = 0;
+          while (sib && tries < 6) {
+            const t = (sib.textContent || '').replace(/\s+/g, ' ').trim();
+            if (t.length >= 10 && t.length <= 500) {
+              const ex = extractAddress(t);
+              if (ex) { mapAddress = ex.text; break; }
+            }
+            sib = sib.previousElementSibling;
+            tries++;
+          }
+          if (!mapAddress) {
+            let scope = container.parentElement;
+            let up = 0;
+            while (scope && up < 3 && scope !== document.body) {
+              const t = (scope.textContent || '').replace(/\s+/g, ' ').trim();
+              if (t.length > 20 && t.length < 1500) {
+                const ex = extractAddress(t);
+                if (ex) { mapAddress = ex.text; break; }
+              }
+              scope = scope.parentElement;
+              up++;
+            }
+          }
+        } catch { /* ignore */ }
+
+        let na = '';
+        if (mapAddress) {
+          na = normalizeAddr(mapAddress);
+          if (na.length >= 10 && seenAddresses.has(na)) return;
+        }
+
+        seenEls.add(container);
+        seenContainers.add(container);
+        if (na.length >= 10) seenAddresses.add(na);
+
+        results.push({
+          url: 'https://yandex.ru/maps/',
+          element: container,
+          mapAddress,
+          isJsMap: true
+        });
+      });
+    } catch { /* ignore */ }
+
+    return results;
+  }
+    function collectGoogleMaps() {
+    const results = [];
+    const seen = new Set();
+    const seenEls = new Set();
+    const seenContainers = new Set();
+    const seenAddresses = new Set();
+
+    function normalizeAddr(s) {
+      return String(s || '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function isInsideSeenContainer(el) {
+      if (!el) return false;
+      let node = el;
+      let depth = 0;
+      while (node && depth < 6) {
+        if (seenContainers.has(node)) return true;
+        node = node.parentElement;
+        depth++;
+      }
+      return false;
+    }
+
+    function rememberContainer(el) {
+      if (!el) return;
+      let node = el;
+      for (let i = 0; i < 2 && node; i++) node = node.parentElement;
+      if (node && node !== document.body && node !== document.documentElement) {
+        seenContainers.add(node);
+      }
+    }
+
+    function tryAdd(rawUrl, sourceEl) {
+      if (!rawUrl || typeof rawUrl !== 'string') return;
+      try {
+        const absolute = new URL(rawUrl, window.location.href).href;
+        if (!isGoogleMapUrl(absolute)) return;
+        if (isJunkGoogleMap(absolute)) return;
+        if (sourceEl && !isElementVisible(sourceEl)) return;
+        if (sourceEl && isInsideSeenContainer(sourceEl)) return;
+        if (sourceEl && seenEls.has(sourceEl)) return;
+        const normalized = normalizeUrl(absolute);
+        if (seen.has(normalized)) return;
+
+        const mapAddress = extractGoogleMapAddress(absolute, sourceEl);
+
+        let na = '';
+        if (mapAddress) {
+          na = normalizeAddr(mapAddress);
+          if (na.length >= 10 && seenAddresses.has(na)) return;
+        }
+
+        seen.add(normalized);
+        if (sourceEl) seenEls.add(sourceEl);
+        if (na.length >= 10) seenAddresses.add(na);
+        if (sourceEl) rememberContainer(sourceEl);
+
+        results.push({ url: absolute, element: sourceEl, mapAddress });
+      } catch { /* ignore */ }
+    }
+
+    try {
+      document.querySelectorAll('iframe[src]').forEach(iframe => {
+        const src = toUrlString(iframe.getAttribute('src')) || toUrlString(iframe.src);
+        if (!src) return;
+        tryAdd(src, iframe);
+      });
+    } catch { /* ignore */ }
+
+    try {
+      document.querySelectorAll('embed[src], object[data]').forEach(em => {
+        const src = toUrlString(em.getAttribute('src')) || toUrlString(em.getAttribute('data'));
+        if (!src) return;
+        tryAdd(src, em);
+      });
+    } catch { /* ignore */ }
+
+    try {
+      document.querySelectorAll('a[href]').forEach(a => {
+        const href = toUrlString(a.getAttribute('href')) || toUrlString(a.href);
+        if (!href) return;
+        tryAdd(href, a);
       });
     } catch { /* ignore */ }
 
@@ -2467,8 +2862,34 @@
   function getDomainFromUrl(url) {
     try { return new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
   }
-  function getPathFromUrl(url) {
+   function getPathFromUrl(url) {
     try { return new URL(url).pathname.toLowerCase(); } catch { return ''; }
+  }
+
+  function isTelegramPreviewPage() {
+    try {
+      const u = new URL(window.location.href);
+      return /^(?:www\.)?t\.me$/i.test(u.hostname) && /^\/s\//i.test(u.pathname);
+    } catch { return false; }
+  }
+
+  function getLinksInElement(root) {
+    const links = new Set();
+    if (!root) return [];
+    try {
+      root.querySelectorAll('a[href]').forEach(a => {
+        try {
+          const raw = toUrlString(a.getAttribute('href')) || toUrlString(a.href);
+          if (!raw) return;
+          const decoded = decodeRedirect(raw);
+          const absolute = new URL(decoded, window.location.href).href;
+          const u = new URL(absolute);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+          links.add(absolute);
+        } catch { /* ignore */ }
+      });
+    } catch { /* ignore */ }
+    return Array.from(links);
   }
 
   function getSocialNetworkByDomain(domain) {
@@ -2658,10 +3079,29 @@
     return parts.join('');
   }
 
-  function collectSiteUrls() {
+    function collectSiteUrls() {
     const results = [];
     const seen = new Set();
     const currentHost = getCurrentDomain();
+
+    const JUNK_SITE_DOMAINS = [
+      'click.ru',
+      'goo.gl', 'bit.ly', 'tinyurl.com', 'clck.ru', 'is.gd', 'cutt.ly',
+      'shorturl.at', 't.co', 'ow.ly', 'rebrand.ly',
+      'doubleclick.net', 'googletagmanager.com', 'google-analytics.com',
+      'mc.yandex.ru', 'an.yandex.ru'
+    ];
+
+    function isJunkSiteDomain(domain) {
+      if (!domain) return false;
+      const d = String(domain).replace(/^www\./, '').toLowerCase();
+      for (let i = 0; i < JUNK_SITE_DOMAINS.length; i++) {
+        const junk = JUNK_SITE_DOMAINS[i];
+        if (d === junk || d.endsWith('.' + junk)) return true;
+      }
+      return false;
+    }
+
     function tryAdd(rawHref, sourceEl) {
       if (!rawHref || typeof rawHref !== 'string') return;
       try {
@@ -2671,6 +3111,7 @@
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
         const domain = u.hostname.replace(/^www\./, '').toLowerCase();
         if (!domain) return;
+        if (isJunkSiteDomain(domain)) return;
         if (getSocialNetworkByDomain(domain)) return;
         if (getBookingServiceByDomain(domain)) return;
         if (domain === currentHost) return;
@@ -2731,6 +3172,38 @@
       });
     } catch { /* ignore */ }
 
+    // VK и подобные: ссылка-иконка (globe) + текст ссылки = сам URL,
+    // без подписи «Сайт:». Редирект через /away.php?to=... раскрывается.
+    try {
+      document.querySelectorAll('a[href]').forEach(a => {
+        try {
+          if (!isElementVisible(a)) return;
+          const rawHref = toUrlString(a.getAttribute('href')) || toUrlString(a.href);
+          if (!rawHref) return;
+
+          const decoded = decodeRedirect(rawHref);
+          if (decoded === rawHref) return; // не редирект-обёртка
+
+          const linkText = (a.textContent || '').trim();
+          if (!linkText || linkText.length > 300) return;
+          if (linkText.indexOf('@') !== -1) return; // email — не сайт
+          if (!/^(?:https?:\/\/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?)$/i.test(linkText)) return;
+
+          let dec;
+          try { dec = new URL(decoded, window.location.href); } catch { return; }
+          const decHost = dec.hostname.replace(/^www\./, '').toLowerCase();
+          if (!decHost) return;
+          if (isJunkSiteDomain(decHost)) return;
+          if (getSocialNetworkByDomain(decHost)) return;
+          if (getBookingServiceByDomain(decHost)) return;
+          if (SERVICE_DOMAINS.has(decHost)) return;
+          if (isYandexMapUrl(dec.href)) return;
+
+          tryAdd(rawHref, a);
+        } catch { /* ignore */ }
+      });
+    } catch { /* ignore */ }
+
     return results;
   }
 
@@ -2752,9 +3225,9 @@
     return hash;
   }
 
-  async function detectSocialNetworks(forceRefresh) {
+   async function detectSocialNetworks(forceRefresh) {
     const now = Date.now();
-    if (!forceRefresh && cachedResults && (now - cacheTimestamp) < CACHE_CONFIG.ttl) return cachedResults;
+     if (!forceRefresh && cachedResults && (now - cacheTimestamp) < CACHE_CONFIG.ttl) return cachedResults;
 
     let results = [];
     try {
@@ -2764,16 +3237,73 @@
       let currentNetwork = getSocialNetworkByDomain(currentDomain);
       let currentBooking = getBookingServiceByDomain(currentDomain);
 
-      let links = getAllLinks();
+     let links = [];
       let seenUrls = new Map();
       let socialUrls = [];
+
+      // t.me/s: берём ссылки ТОЛЬКО из блока описания канала — остальное шум
+      if (isTelegramPreviewPage()) {
+        const descBlock = document.querySelector('.tgme_channel_info_description');
+        if (descBlock) {
+          for (const link of getLinksInElement(descBlock)) {
+            try {
+                const domain = getDomainFromUrl(link);
+              if (!domain) continue;
+
+              // пропускаем только ссылку на сам этот канал (t.me/s/X vs t.me/X = один канал)
+              const linkId = getPathFromUrl(link)
+                .replace(/^\/+/, '')
+                .replace(/^(?:s|c|k)\//i, '')
+                .toLowerCase();
+              const curId = getPathFromUrl(window.location.href)
+                .replace(/^\/+/, '')
+                .replace(/^(?:s|c|k)\//i, '')
+                .toLowerCase();
+              if (linkId && curId && linkId === curId) continue;
+
+              const network = getSocialNetworkByDomain(domain);
+              const bookingService = getBookingServiceByDomain(domain);
+              if (network) {
+                if (isJunkLink(link, network)) continue;
+                const normalized = normalizeUrl(link);
+                const canonical = canonicalizeSocialUrl(normalized, network);
+                if (!seenUrls.has(canonical)) {
+                  seenUrls.set(canonical, link);
+                  results.push({ url: normalized, network: network, isDirect: true });
+                }
+              } else if (bookingService) {
+                const normalized = normalizeUrl(link);
+                if (!seenUrls.has(normalized)) {
+                  seenUrls.set(normalized, link);
+                  results.push({ url: normalized, network: bookingService, isDirect: true, isBooking: true });
+                }
+              } else if (!SERVICE_DOMAINS.has(domain) && !isYandexMapUrl(link)) {
+                const normalized = normalizeUrl(link);
+                if (!seenUrls.has('website:' + normalized)) {
+                  seenUrls.set('website:' + normalized, link);
+                  results.push({ url: normalized, network: 'website', isDirect: true, element: null });
+                }
+              }
+            } catch { /* ignore */ }
+          }
+        } else {
+          links = getAllLinks(); // блока описания нет — обычный скан
+        }
+      } else {
+        links = getAllLinks();
+      }
 
       links.forEach(link => {
         try {
           let domain = getDomainFromUrl(link);
           let network = getSocialNetworkByDomain(domain);
           let bookingService = getBookingServiceByDomain(domain);
-          if (network && currentNetwork && network === currentNetwork) return;
+          if (network && currentNetwork) {
+            if (network === currentNetwork) return;
+            // Meta-сервисы: на Instagram скрываем Facebook и наоборот
+            if (currentNetwork === 'instagram' && network === 'facebook') return;
+            if (currentNetwork === 'facebook' && network === 'instagram') return;
+          }
           if (network) {
             if (isJunkLink(link, network)) return;
             let isSiteSocial = false;
@@ -2836,6 +3366,18 @@
           });
         }
       } catch { /* ignore */ }
+	  try {
+        const gmaps = collectGoogleMaps();
+        for (const m of gmaps) {
+          results.push({
+            url: m.url,
+            mapAddress: m.mapAddress,
+            element: m.element,
+            network: 'googlemap',
+            isDirect: false
+          });
+        }
+      } catch { /* ignore */ }
 
       try {
         const schedules = collectSchedule();
@@ -2858,15 +3400,91 @@
       });
     } catch { /* ignore */ }
 
-    cachedResults = results;
+     cachedResults = results;
     cacheTimestamp = now;
     return results;
   }
+ function getStorageArea() {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage) {
+        if (chrome.storage.sync)  return chrome.storage.sync;
+        if (chrome.storage.local) return chrome.storage.local;
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
 
+  function mergeSettings(saved) {
+    if (!saved || typeof saved !== 'object') return;
+    for (const k in DEFAULT_SETTINGS) {
+      if (typeof saved[k] === 'boolean') settings[k] = saved[k];
+    }
+  }
+
+  function loadSettings(callback) {
+    const area = getStorageArea();
+    if (!area) { settingsLoaded = true; if (callback) callback(); return; }
+    try {
+      area.get([SETTINGS_STORAGE_KEY], (result) => {
+        try {
+          if (!chrome.runtime?.lastError && result && result[SETTINGS_STORAGE_KEY]) {
+            mergeSettings(result[SETTINGS_STORAGE_KEY]);
+          }
+        } catch { /* ignore */ }
+        settingsLoaded = true;
+        if (callback) callback();
+      });
+    } catch {
+      settingsLoaded = true;
+      if (callback) callback();
+    }
+  }
+
+  function ensureSettingsLoaded(cb) {
+    if (settingsLoaded) { cb(); return; }
+    loadSettings(cb);
+  }
+
+  function persistSettings() {
+    const area = getStorageArea();
+    if (!area) return;
+    try {
+      const obj = {};
+      obj[SETTINGS_STORAGE_KEY] = { ...settings };
+      area.set(obj);
+    } catch { /* ignore */ }
+  }
+
+  function filterBySettings(items) {
+    if (!items) return [];
+    if (!settingsLoaded) return items;
+    const out = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const cat = CATEGORY_BY_NETWORK[item.network];
+      if (!cat || !(cat in DEFAULT_SETTINGS)) { out.push(item); continue; }
+      if (settings[cat] !== false) out.push(item);
+    }
+    return out;
+  }
+
+  function setupStorageListener() {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.onChanged) return;
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (!changes || !changes[SETTINGS_STORAGE_KEY]) return;
+        mergeSettings(changes[SETTINGS_STORAGE_KEY].newValue);
+        settingsLoaded = true;
+        syncToggleUI();
+        onSettingsChanged();
+      });
+    } catch { /* ignore */ }
+  }
   async function updateBadge(items) {
     if (!badgeEl) return;
     if (!items) { try { items = await detectSocialNetworks(); } catch { items = []; } }
-    const count = items ? items.length : 0;
+    const visible = filterBySettings(items);
+    const count = visible ? visible.length : 0;
     badgeEl.textContent = count > 0 ? String(count) : '0';
     if (typeof chrome === 'undefined' || !chrome.runtime?.id) return;
     try { chrome.runtime.sendMessage({ action: "updateBadge", count }); } catch { /* invalidated */ }
@@ -2890,7 +3508,7 @@
     .lr-badge { display: flex; align-items: center; justify-content: center; font-weight: 700; color: #fff; cursor: pointer; border: 2px solid rgba(255, 255, 255, 0.2); transition: transform 0.15s, box-shadow 0.15s; user-select: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); pointer-events: auto; position: relative; z-index: 10; }
     .lr-window { background: #fff; overflow: hidden; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.05); transition: max-height 0.25s ease, opacity 0.2s ease, margin-top 0.25s ease; opacity: 0; display: flex; flex-direction: column; color: #1f2937; pointer-events: auto; margin-top: 0; align-self: flex-end; max-height: 0; }
     .lr-header { padding: 14px 16px; background: #f5f5f5; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e5e7eb; }
-    .lr-header-left { display: flex; align-items: center; gap: 12px; }
+    .lr-header-left { display: flex; align-items: center; min-width: 0; gap: 12px; }
     .lr-title { font-size: 14px; color: #00a550; font-weight: 700; }
     .lr-feedback { font-size: 11px; color: #6b7280; text-decoration: none; transition: color 0.2s; cursor: pointer; }
     .lr-feedback:hover { color: #00a550; }
@@ -2923,6 +3541,24 @@
     ::-webkit-scrollbar-track { background: #f0f0f0; border-radius: 10px; }
     ::-webkit-scrollbar-thumb { background: #00a550; border-radius: 10px; }
     ::-webkit-scrollbar-thumb:hover { background: #008844; }
+    .lr-header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .lr-gear { width: 26px; height: 26px; border-radius: 6px; background: transparent; border: none; cursor: pointer; padding: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; transition: background 0.15s; user-select: none; color: #6b7280; }
+    .lr-gear:hover { background: #e5e7eb; }
+    .lr-gear.active { background: #d1fae5; color: #00a550; }
+    .lr-settings { display: none; overflow-y: auto; max-height: 360px; padding: 10px 12px; background: #fff; border-radius: 0 0 16px 16px; }
+    .lr-settings-title { font-size: 12px; font-weight: 700; color: #00a550; padding: 4px 4px 10px; border-bottom: 1px solid #e5e7eb; margin-bottom: 4px; }
+    .lr-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 4px; border-bottom: 1px solid #f3f4f6; }
+    .lr-setting-row:last-of-type { border-bottom: none; }
+    .lr-setting-info { flex: 1; min-width: 0; }
+    .lr-setting-label { font-size: 12px; font-weight: 600; color: #1f2937; }
+    .lr-setting-desc { font-size: 10px; color: #6b7280; margin-top: 1px; }
+    .lr-toggle { position: relative; width: 36px; height: 20px; background: #d1d5db; border-radius: 10px; cursor: pointer; transition: background 0.2s; flex-shrink: 0; }
+    .lr-toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; background: #fff; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
+    .lr-toggle.on { background: #00a550; }
+    .lr-toggle.on::after { transform: translateX(16px); }
+    .lr-settings-reset { padding: 12px 4px 4px; text-align: center; }
+    .lr-settings-reset button { background: transparent; border: 1px solid #d1d5db; color: #6b7280; font-size: 11px; padding: 6px 14px; border-radius: 8px; cursor: pointer; font-family: inherit; transition: all 0.15s; }
+    .lr-settings-reset button:hover { border-color: #9ca3af; color: #374151; }
   `;
 
   function el(tag, cssText, text) {
@@ -3273,6 +3909,43 @@
     card.appendChild(left);
     return card;
   }
+    function createGoogleMapCard(item) {
+    const card = el('div', 'background:#eef6ff;border-color:#4285f4;');
+    card.className = 'lr-card';
+
+    const left = el('div', '');
+    left.className = 'lr-card-left';
+    left.addEventListener('click', () => {
+      clearHighlights('linkradar-googlemap-highlight');
+      const target = resolveGoogleMapTarget(item);
+      if (target) applyHighlight(target, '#4285f4', 'linkradar-googlemap-highlight', null);
+    });
+    left.addEventListener('mouseenter', () => { card.style.borderColor = '#3367d6'; card.style.background = '#dbe9ff'; });
+    left.addEventListener('mouseleave', () => { card.style.borderColor = '#4285f4'; card.style.background = '#eef6ff'; });
+
+    const iconBox = el('div', 'background:#4285f4;', '🗺️');
+    iconBox.className = 'lr-icon';
+
+    const textBox = el('div', '');
+    textBox.className = 'lr-card-text';
+
+    const title = el('div', '', 'Google Карта');
+    title.className = 'lr-card-title';
+
+    let subText = item.mapAddress || 'Показать на странице';
+    if (subText.length > 80) subText = subText.slice(0, 80) + '…';
+    const sub = el('div', '', subText);
+    sub.className = 'lr-card-map-address';
+    sub.title = item.mapAddress || item.url;
+
+    textBox.appendChild(title);
+    textBox.appendChild(sub);
+    left.appendChild(iconBox);
+    left.appendChild(textBox);
+
+    card.appendChild(left);
+    return card;
+  }
 
   function createCard(item) {
     if (CARD_META[item.network]) return createDataCard(item);
@@ -3280,6 +3953,7 @@
     if (item.network === 'org') return createOrgCard(item);
     if (item.network === 'address') return createAddressCard(item);
     if (item.network === 'yandexmap') return createYandexMapCard(item);
+    if (item.network === 'googlemap') return createGoogleMapCard(item);
     if (item.network === 'website') return createWebsiteCard(item);
     if (item.isBooking) return createBookingCard(item);
     return createSocialCard(item);
@@ -3290,8 +3964,119 @@
     if (orphan && orphan !== panel) { orphan.remove(); return true; }
     return false;
   }
+ function createSettingsView() {
+    const view = document.createElement('div');
+    view.className = 'lr-settings';
 
-  function createPanel() {
+    const title = document.createElement('div');
+    title.className = 'lr-settings-title';
+    title.textContent = '⚙️ Что искать на странице';
+    view.appendChild(title);
+
+    SETTINGS_LABELS.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'lr-setting-row';
+
+      const info = document.createElement('div');
+      info.className = 'lr-setting-info';
+      const labelEl = document.createElement('div');
+      labelEl.className = 'lr-setting-label';
+      labelEl.textContent = (item.icon ? item.icon + ' ' : '') + item.label;
+      info.appendChild(labelEl);
+      if (item.desc) {
+        const descEl = document.createElement('div');
+        descEl.className = 'lr-setting-desc';
+        descEl.textContent = item.desc;
+        info.appendChild(descEl);
+      }
+
+      const isOn = settings[item.id] !== false;
+      const toggle = document.createElement('div');
+      toggle.className = 'lr-toggle' + (isOn ? ' on' : '');
+      toggle.dataset.settingId = item.id;
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-checked', isOn ? 'true' : 'false');
+      toggle.setAttribute('tabindex', '0');
+
+      const doToggle = () => {
+        settings[item.id] = !(settings[item.id] !== false);
+        const on = settings[item.id] !== false;
+        toggle.classList.toggle('on', on);
+        toggle.setAttribute('aria-checked', on ? 'true' : 'false');
+        persistSettings();
+        onSettingsChanged();
+      };
+
+      toggle.addEventListener('click', doToggle);
+      toggle.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); doToggle(); }
+      });
+
+      row.appendChild(info);
+      row.appendChild(toggle);
+      view.appendChild(row);
+    });
+
+    const resetRow = document.createElement('div');
+    resetRow.className = 'lr-settings-reset';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.textContent = 'Сбросить настройки';
+    resetBtn.addEventListener('click', () => {
+      for (const k in DEFAULT_SETTINGS) settings[k] = DEFAULT_SETTINGS[k];
+      syncToggleUI();
+      persistSettings();
+      onSettingsChanged();
+    });
+    resetRow.appendChild(resetBtn);
+    view.appendChild(resetRow);
+
+    if (!settingsLoaded) loadSettings(() => syncToggleUI());
+
+    return view;
+  }
+
+  function syncToggleUI() {
+    if (!settingsViewEl) return;
+    settingsViewEl.querySelectorAll('.lr-toggle').forEach(t => {
+      const id = t.dataset.settingId;
+      if (!id) return;
+      const on = settings[id] !== false;
+      t.classList.toggle('on', on);
+      t.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  }
+
+  function onSettingsChanged() {
+    cachedResults = null;
+    cacheTimestamp = 0;
+    lastLinksHash = 0;
+    if (!panel) return;
+    (async () => {
+      let items;
+      try { items = await detectSocialNetworks(true); } catch { items = []; }
+      await updateBadge(items);
+      if (isPanelOpen) renderLinks(false, items);
+    })();
+  }
+
+  function showSettingsView() {
+    isSettingsView = true;
+    if (tabsEl) tabsEl.style.display = 'none';
+    if (linksContainerEl) linksContainerEl.style.display = 'none';
+    if (settingsViewEl) settingsViewEl.style.display = 'block';
+    if (gearBtnEl) { gearBtnEl.classList.add('active'); gearBtnEl.textContent = '✕'; gearBtnEl.title = 'Назад к результатам'; }
+  }
+
+  function hideSettingsView() {
+    isSettingsView = false;
+    if (tabsEl) tabsEl.style.display = '';
+    if (linksContainerEl) linksContainerEl.style.display = '';
+    if (settingsViewEl) settingsViewEl.style.display = 'none';
+    if (gearBtnEl) { gearBtnEl.classList.remove('active'); gearBtnEl.textContent = '⚙️'; gearBtnEl.title = 'Настройки поиска'; }
+  }
+  
+    function createPanel() {
     removeOrphanPanel();
     if (panel) return;
 
@@ -3399,8 +4184,26 @@
     });
 
     headerLeft.appendChild(panelTitleEl);
-    headerLeft.appendChild(feedbackLinkEl);
     header.appendChild(headerLeft);
+
+    const headerRight = document.createElement('div');
+    headerRight.className = 'lr-header-right';
+    headerRight.appendChild(feedbackLinkEl);
+
+    gearBtnEl = document.createElement('button');
+    gearBtnEl.className = 'lr-gear';
+    gearBtnEl.type = 'button';
+    gearBtnEl.textContent = '⚙️';
+    gearBtnEl.title = 'Настройки поиска';
+    gearBtnEl.setAttribute('aria-label', 'Настройки поиска');
+    gearBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isSettingsView) hideSettingsView();
+      else showSettingsView();
+    });
+    headerRight.appendChild(gearBtnEl);
+
+    header.appendChild(headerRight);
 
     tabsEl = document.createElement('div');
     tabsEl.className = 'lr-tabs';
@@ -3424,11 +4227,17 @@
     linksContainerEl.className = 'lr-links';
     linksContainerEl.style.borderRadius = `0 0 ${PANEL_CONFIG.borderRadius} ${PANEL_CONFIG.borderRadius}`;
 
+    settingsViewEl = createSettingsView();
+    settingsViewEl.style.display = 'none';
+
     windowEl.appendChild(header);
     windowEl.appendChild(tabsEl);
     windowEl.appendChild(linksContainerEl);
+    windowEl.appendChild(settingsViewEl);
     root.appendChild(windowEl);
-    document.body.appendChild(panel);
+    document.documentElement.appendChild(panel);
+
+    isSettingsView = false;
 
     isPanelOpen = true;
     windowEl.style.maxHeight = PANEL_CONFIG.windowMaxHeight;
@@ -3438,16 +4247,18 @@
     cachedResults = null;
     cacheTimestamp = 0;
 
-    (async () => {
-      let items;
-      try { items = await detectSocialNetworks(true); } catch { items = []; }
-      updateBadge(items);
-      renderLinks(false, items);
-    })();
+    ensureSettingsLoaded(() => {
+      (async () => {
+        let items;
+        try { items = await detectSocialNetworks(true); } catch { items = []; }
+        updateBadge(items);
+        renderLinks(false, items);
+      })();
+    });
     startObserver();
   }
 
-  function toggleWindow() {
+    function toggleWindow() {
     if (!windowEl) return;
     if (!isPanelOpen) {
       windowEl.style.maxHeight = PANEL_CONFIG.windowMaxHeight;
@@ -3459,12 +4270,14 @@
       cachedResults = null;
       cacheTimestamp = 0;
 
-      (async () => {
-        let items;
-        try { items = await detectSocialNetworks(true); } catch { items = []; }
-        updateBadge(items);
-        renderLinks(false, items);
-      })();
+      ensureSettingsLoaded(() => {
+        (async () => {
+          let items;
+          try { items = await detectSocialNetworks(true); } catch { items = []; }
+          updateBadge(items);
+          renderLinks(false, items);
+        })();
+      });
       startObserver();
     } else {
       windowEl.style.maxHeight = '0';
@@ -3474,6 +4287,7 @@
       cancelRender = true;
       renderToken++;
       stopObserver();
+      if (isSettingsView) hideSettingsView();
     }
   }
 
@@ -3494,11 +4308,13 @@
     if (!linksContainerEl) return;
     if (!items) items = [];
 
-    currentItems = items;
+     currentItems = items;
 
-    updateTabs(items);
+    const visibleItems = filterBySettings(items);
 
-    const counts = countByTab(items);
+    updateTabs(visibleItems);
+
+    const counts = countByTab(visibleItems);
     if ((counts[activeTabId] || 0) === 0) {
       let picked = null;
       for (const tab of TAB_CONFIG) {
@@ -3511,7 +4327,7 @@
     }
 
     const totalCount = counts.org + counts.address + counts.contacts + counts.schedule;
-    const filtered = totalCount === 0 ? [] : filterByTab(items, activeTabId);
+      const filtered = totalCount === 0 ? [] : filterByTab(visibleItems, activeTabId);
 
     linksContainerEl.textContent = '';
 
@@ -3625,7 +4441,7 @@
         if (node.nodeType !== 1) continue;
         try {
           if (node.matches && node.matches(
-            'iframe[src*="yandex"][src*="map"], a[href*="yandex"][href*="/maps"], a[href*="yandex"][href*="map-widget"], [data-init-params], ' +
+            'ymaps, iframe[src*="yandex"][src*="map"], a[href*="yandex"][href*="/maps"], a[href*="yandex"][href*="map-widget"], [data-init-params], iframe[src*="maps.google"], iframe[src*="google"][src*="/maps"], a[href*="google"][href*="/maps"], ' +
             'a[href^="tel:"], a[href^="mailto:"], ' +
             'a[href*="wa.me"], a[href*="api.whatsapp.com"], a[href*="whatsapp.com"], ' +
             'a[href*="t.me"], a[href*="telegram.me"], a[href*="telegram.org"], ' +
@@ -3644,7 +4460,7 @@
           )) return true;
 
           if (node.querySelector && node.querySelector(
-            'iframe[src*="yandex"][src*="map"], a[href*="yandex"][href*="/maps"], a[href*="yandex"][href*="map-widget"], [data-init-params], ' +
+            'ymaps, iframe[src*="yandex"][src*="map"], a[href*="yandex"][href*="/maps"], a[href*="yandex"][href*="map-widget"], [data-init-params], iframe[src*="maps.google"], iframe[src*="google"][src*="/maps"], a[href*="google"][href*="/maps"], ' +
             'a[href^="tel:"], a[href^="mailto:"], ' +
             'a[href*="wa.me"], a[href*="api.whatsapp.com"], a[href*="whatsapp.com"], ' +
             'a[href*="t.me"], a[href*="telegram.me"], ' +
@@ -3811,6 +4627,9 @@
     linksContainerEl = null;
     panelTitleEl = null;
     feedbackLinkEl = null;
+    settingsViewEl = null;
+    gearBtnEl = null;
+    isSettingsView = false;
     isPanelOpen = false;
 
     currentItems = null;
@@ -3822,6 +4641,7 @@
     clearHighlights('linkradar-org-highlight');
     clearHighlights('linkradar-address-highlight');
     clearHighlights('linkradar-yandexmap-highlight');
+	clearHighlights('linkradar-googlemap-highlight');
   }
 
   function setupCleanup() {
@@ -3863,6 +4683,11 @@
     }
     removeOrphanPanel();
     setupCleanup();
+     setupStorageListener();
+    loadSettings(() => {
+      syncToggleUI();
+      if (panel) onSettingsChanged();
+    });
     if (DEBUG) console.log('LinkRadar готов');
   }
 
