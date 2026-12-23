@@ -1,4 +1,4 @@
-// content.js - LinkRadar 0.4.1
+// content.js - LinkRadar 0.4.2
 // Работает только по клику на иконку.
 // Без innerHTML, UI в Shadow DOM (closed), блокировка на внутренних доменах.
 // Все ответы на onMessage — синхронные (return false).
@@ -290,7 +290,13 @@
 
   const ADDRESS_HOUSE_RE =
     /(?:^|[\s,.])(?:д\.?|дом)\s*\d+[А-ЯЁа-яёA-Za-z0-9/\-]*/iu;
-
+	
+  const ADDRESS_HOUSE_IMPLICIT_RE =
+    /(?:ул\.?|улица|пр(?:-?т)?\.?|просп\.?|проспект|пер\.?|переулок|пл\.?|площадь|шоссе|б-р\.?|бульвар|наб\.?|набережная|туп\.?|тупик|мкр\.?|микрорайон|проезд|аллея|тракт)(?![а-яё])[^,]{0,100},\s*\d{1,4}(?:\/\d{1,4})?[А-ЯЁа-яёA-Za-z]?(?=\s|,|\.|;|:|$)/iu;
+	
+  const ADDRESS_STREET_BARE_RE =
+    /(?<![а-яё])[А-ЯЁ][а-яё]{2,20}\s*,\s*(?:д\.|дом)\s*\d+/u;
+	
   const ADDRESS_REGION_RE =
     /(?<![а-яё])(?:обл\.?|область|край|респ\.?|республика|автономн\p{L}*\s+округ)(?![а-яё])/iu;
 
@@ -313,8 +319,8 @@
   ];
 
   const ADDRESS_STOP_RE =
-    /(?:[!?;|]|\n|\r|\s{2,}|(?=(?:ИНН|ОГРН|ОГРНИП|КПП|БИК|Телефон|Тел\.|Факс|Сайт|Email|Почта|Директор|Руководитель|ФИО|Режим|График|Вид\s+места)(?![\p{L}])))/iu;
-
+    /(?:[!?;|]|\n|\r|\s{2,}|(?=(?:ИНН|ОГРН|ОГРНИП|КПП|БИК|Телефон|Тел\.|Факс|Сайт|Email|Почта|Директор|Руководитель|ФИО|Режим|График|Вид\s+места|Станция\s+метро|метро)(?![\p{L}]))|(?=\+?[78][\s\-]?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}))/iu;
+	
   const ORG_ABBREV_RE =
     /(?<![\p{L}])(ООО|ОАО|ЗАО|ПАО|АО|ИП|НКО|АНО|МБУ|МБОУ|МАОУ|МКОУ|МБДОУ|МАДОУ|МКДОУ|МУП|ГУП|ФГУП|ФГБУ|ФГБОУ|ФГАОУ|ФГБНУ|ГБУ|ГБОУ|ГАУ|ГКУ|КГБУ|КГБОУ|МКУ|МБУК|ГБУК|ФКУ|ТСЖ|ЖСК|СНТ|ДНП|КФХ|НОУ|ЧОУ|ГБПОУ|ОГБУ|ОГАУ|ОГКУ)(?![\p{L}])/gu;
 
@@ -957,39 +963,51 @@
   }
 
   function extractLocalPhones(text) {
-    if (!text || text.length > 1000) return [];
-    if (/[?&](?:lat|lon|start-lat|start-lon|end-lat|end-lon|rtext)=/i.test(text)) return [];
-    if (/(?:maps\.yandex|maps\.google|appmetrica\.yandex)/i.test(text)) return [];
-    const results = [];
-    try {
-      const matches = [...text.matchAll(LOCAL_PHONE_GROUPS_REGEX)];
-      for (const match of matches) {
-        const raw = match[1];
-        if (!raw) continue;
-        const groups = raw.split(/[\s.\u00A0\-\u2010\u2011\u2012\u2013\u2014\u2212]+/).filter(Boolean);
-        if (groups.length < 2 || groups.length > 4) continue;
-        if (!groups.every(g => /^\d+$/.test(g))) continue;
-        if (groups.some(g => g.length > 4)) continue;
-        const totalLen = groups.reduce((s, g) => s + g.length, 0);
-        if (totalLen < 5 || totalLen > 7) continue;
+  if (!text || text.length > 1000) return [];
+  if (/[?&](?:lat|lon|start-lat|start-lon|end-lat|end-lon|rtext)=/i.test(text)) return [];
+  if (/(?:maps\.yandex|maps\.google|appmetrica\.yandex)/i.test(text)) return [];
+  const results = [];
+  try {
+    const matches = [...text.matchAll(LOCAL_PHONE_GROUPS_REGEX)];
+    for (const match of matches) {
+      const raw = match[1];
+      if (!raw) continue;
+      const groups = raw.split(/[\s.\u00A0\-\u2010\u2011\u2012\u2013\u2014\u2212]+/).filter(Boolean);
+      if (groups.length < 2 || groups.length > 4) continue;
+      if (!groups.every(g => /^\d+$/.test(g))) continue;
+      if (groups.some(g => g.length > 4)) continue;
+      const totalLen = groups.reduce((s, g) => s + g.length, 0);
+      if (totalLen < 5 || totalLen > 7) continue;
 
-        if (TIME_PATTERN.test(raw)) continue;
+      if (TIME_PATTERN.test(raw)) continue;
 
-        const isTwoTriples = groups.length === 2 && groups[0].length === 3 && groups[1].length === 3;
-        if (isTwoTriples) {
-          const after = text.slice(match.index + match[0].length);
-          const afterTrim = after.replace(/^\s+/, '');
-          if (/^(?:р|руб|коп|₽|%|\$|€)/i.test(afterTrim)) continue;
-          const before = text.slice(0, match.index);
-          const beforeTrim = before.replace(/\s+$/, '');
-          if (/от\s*$/i.test(beforeTrim) || /до\s*$/i.test(beforeTrim)) continue;
-        }
+      const after = text.slice(match.index + match[0].length);
+      const afterTrim = after.replace(/^\s+/, '');
 
-        results.push({ raw, digits: groups.join(''), groups, display: groups.join('-') });
+      // 1) Валюта/проценты справа: «10 000 ₽», «10 000 руб.»
+      if (/^(?:руб|коп|р\.?(?![\p{L}])|₽|%|\$|€)/iu.test(afterTrim)) continue;
+
+      // 2) Единица измерения/количество сразу справа, БЕЗ пунктуации:
+      //    «28 000 сотрудников», «90 стран», «30 городов».
+      //    Пунктуация перед словом («55-72-70. Работаем…») — это уже конец фразы, не трогаем.
+      //    Исключение — маркеры добавочного номера: «доб.», «добавочный», «ext.», «вн.».
+      const wordMatch = afterTrim.match(/^([\p{L}]{2,})/u);
+      if (wordMatch) {
+        const w = wordMatch[1].toLowerCase();
+        const isExt = /^(?:доб|добав|добавоч|ext|extension|вн)/.test(w);
+        if (!isExt) continue;
       }
-    } catch { /* ignore */ }
-    return results;
-  }
+
+      const before = text.slice(0, match.index);
+      const beforeTrim = before.replace(/\s+$/, '');
+      if (/от\s*$/i.test(beforeTrim) || /до\s*$/i.test(beforeTrim)) continue;
+      if (/[₽$€]\s*$/i.test(beforeTrim)) continue;
+
+      results.push({ raw, digits: groups.join(''), groups, display: groups.join('-') });
+    }
+  } catch { /* ignore */ }
+  return results;
+}
 
   function hasLocalPhoneLabel(el) {
     if (!el) return false;
@@ -1488,8 +1506,8 @@
     if (!text || text.length < 10 || text.length > 500) return null;
     const hasLabel = ADDRESS_LABEL_RE.test(text);
     const hasPostal = ADDRESS_POSTAL_RE.test(text);
-    const hasStreet = ADDRESS_STREET_RE.test(text);
-    const hasHouse = ADDRESS_HOUSE_RE.test(text);
+    const hasStreet = ADDRESS_STREET_RE.test(text) || ADDRESS_STREET_BARE_RE.test(text);
+    const hasHouse = ADDRESS_HOUSE_RE.test(text) || ADDRESS_HOUSE_IMPLICIT_RE.test(text);
     const hasRegion = ADDRESS_REGION_RE.test(text);
     const hasCity = ADDRESS_CITY_RE.test(text);
     const hasSettlement = ADDRESS_SETTLEMENT_RE.test(text);
@@ -1549,6 +1567,23 @@
 
     return { text: address, score: a.score };
   }
+  
+    function getBlockText(el) {
+    if (!el) return '';
+    let text = '';
+    for (const child of el.childNodes) {
+      if (child.nodeType === 3) {
+        text += child.nodeValue || '';
+      } else if (child.nodeType === 1) {
+        const childText = child.textContent || '';
+        if (childText) text += ' ' + childText + ' ';
+      }
+    }
+    return text
+      .replace(/\s+/g, ' ')
+      .replace(/\s+([,.;:!?])/g, '$1')
+      .trim();
+  }
 
   function collectAddresses() {
     const results = [];
@@ -1561,7 +1596,7 @@
       document.querySelectorAll(sel).forEach(el => {
         try {
           if (!isElementVisible(el)) return;
-          const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          const t = getBlockText(el);
           if (t.length < 10 || t.length > 500) return;
           const a = analyzeAddress(t);
           if (!a) return;
@@ -1606,8 +1641,8 @@
         let depth = 0;
         let found = null;
 
-        while (block && depth < 8) {
-          const t = (block.textContent || '').replace(/\s+/g, ' ').trim();
+         while (block && depth < 8) {
+          const t = getBlockText(block);
           if (t.length > 500) break;
           if (t.length >= 10) {
             const a = analyzeAddress(t);
@@ -1621,7 +1656,7 @@
         if (seenElements.has(found)) continue;
         seenElements.add(found);
 
-        const t = (found.textContent || '').replace(/\s+/g, ' ').trim();
+        const t = getBlockText(found);
         const extracted = extractAddress(t);
         if (!extracted) continue;
         candidates.push({ element: found, text: extracted.text, score: extracted.score });
@@ -1654,12 +1689,16 @@
       return a.text.length - b.text.length;
     });
 
-    for (const c of deduped) {
-      const key = c.text.toLowerCase();
+      for (const c of deduped) {
+      const key = c.text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+        .slice(0, 60);
       if (seenText.has(key)) continue;
       seenText.add(key);
       results.push({ element: c.element, text: c.text });
-      if (results.length >= 3) break;
+      if (results.length >= 10) break;
     }
 
     return results;
@@ -2805,7 +2844,6 @@
       const u = new URL(url);
       const host = u.hostname.replace(/^www\./, '').toLowerCase();
       if (network === 'youtube' && host === 'youtu.be') return url;
-      if (network === 'vk' && host === 'vk.me') return url;
       const domains = SOCIAL_DOMAINS[network] || [];
       const isMirror = domains.some(d => host === d || host.endsWith('.' + d));
       if (!isMirror) return url;
@@ -4353,64 +4391,70 @@
     let currentIndex = 0;
 
     function renderChunk() {
-      if (myToken !== renderToken) return;
-      if (cancelRender) return;
-      if (!linksContainerEl) return;
+  if (myToken !== renderToken) return;
+  if (cancelRender) return;
+  if (!linksContainerEl) return;
 
-      const end = Math.min(currentIndex + CACHE_CONFIG.chunkSize, showItems);
-      for (let i = currentIndex; i < end; i++) {
-        const card = createCard(filtered[i]);
-        if (card) fragment.appendChild(card);
-      }
-      currentIndex = end;
+  const end = Math.min(currentIndex + CACHE_CONFIG.chunkSize, showItems);
+  for (let i = currentIndex; i < end; i++) {
+    const card = createCard(filtered[i]);
+    if (card) fragment.appendChild(card);
+  }
+  currentIndex = end;
 
-      if (currentIndex < showItems) {
-        requestAnimationFrame(renderChunk);
-      } else {
-        if (myToken !== renderToken || cancelRender) return;
-        if (!linksContainerEl) return;
-        linksContainerEl.appendChild(fragment);
+  if (currentIndex < showItems) {
+    requestAnimationFrame(renderChunk);
+  } else {
+    if (myToken !== renderToken || cancelRender) return;
+    if (!linksContainerEl) return;
+    linksContainerEl.appendChild(fragment);
 
-        if (hasMore && !cancelRender) {
-          const moreBtn = el('div', '', `Показать ещё ${totalItems - CACHE_CONFIG.maxItems} →`);
-          moreBtn.className = 'lr-more';
-          moreBtn.addEventListener('click', () => {
-            const btnToken = ++renderToken;
-            cancelRender = true;
-            setTimeout(() => {
-              if (btnToken !== renderToken) return;
-              if (!linksContainerEl) return;
-              cancelRender = false;
-              linksContainerEl.textContent = '';
-              const allFragment = document.createDocumentFragment();
-              let idx = 0;
+    if (hasMore && !cancelRender) {
+      const moreBtn = el('div', '', `Показать ещё ${totalItems - CACHE_CONFIG.maxItems} →`);
+      moreBtn.className = 'lr-more';
+      moreBtn.addEventListener('click', () => {
+        const btnToken = ++renderToken;
+        cancelRender = true;
+        setTimeout(() => {
+          if (btnToken !== renderToken) return;
+          if (!linksContainerEl) return;
+          cancelRender = false;
 
-              function renderAllChunk() {
-                if (btnToken !== renderToken) return;
-                if (cancelRender) return;
-                if (!linksContainerEl) return;
+          // FIX: не очищаем контейнер (иначе scrollTop сбрасывается в 0).
+          // Убираем только кнопку, карточки остаются на месте.
+          moreBtn.remove();
 
-                const end = Math.min(idx + CACHE_CONFIG.chunkSize, totalItems);
-                for (let i = idx; i < end; i++) {
-                  const card = createCard(filtered[i]);
-                  if (card) allFragment.appendChild(card);
-                }
-                idx = end;
+          const allFragment = document.createDocumentFragment();
+          // FIX: стартуем с уже отрисованных maxItems, а не с 0,
+          // иначе первые 25 карточек продублируются.
+          let idx = CACHE_CONFIG.maxItems;
 
-                if (idx < totalItems) {
-                  requestAnimationFrame(renderAllChunk);
-                } else {
-                  if (btnToken !== renderToken || cancelRender) return;
-                  if (linksContainerEl) linksContainerEl.appendChild(allFragment);
-                }
-              }
+          function renderAllChunk() {
+            if (btnToken !== renderToken) return;
+            if (cancelRender) return;
+            if (!linksContainerEl) return;
+
+            const end = Math.min(idx + CACHE_CONFIG.chunkSize, totalItems);
+            for (let i = idx; i < end; i++) {
+              const card = createCard(filtered[i]);
+              if (card) allFragment.appendChild(card);
+            }
+            idx = end;
+
+            if (idx < totalItems) {
               requestAnimationFrame(renderAllChunk);
-            }, TIMINGS.moreButtonDelay);
-          });
-          linksContainerEl.appendChild(moreBtn);
-        }
-      }
+            } else {
+              if (btnToken !== renderToken || cancelRender) return;
+              if (linksContainerEl) linksContainerEl.appendChild(allFragment);
+            }
+          }
+          requestAnimationFrame(renderAllChunk);
+        }, TIMINGS.moreButtonDelay);
+      });
+      linksContainerEl.appendChild(moreBtn);
     }
+  }
+}
 
     requestAnimationFrame(renderChunk);
   }
